@@ -118,9 +118,13 @@ export const generateExcel = (objects, allRemarks, fileName) => {
     const sheetData = [objectHeaders];
 
     objRemarks.forEach(r => {
+      const fullDescription = r.locationPrefix
+        ? `${r.locationPrefix}. ${r.description}`
+        : r.description;
+
       sheetData.push([
         r.category === 'blocking' ? 'Замечания, препятствующие вводу в эксплуатацию' : 'Замечания, не препятствующие вводу в эксплуатацию',
-        r.description,
+        fullDescription,
         formatDate(r.issueDate),
         r.inspectorFio,
         r.status === 'resolved' ? 'устранено' : '',

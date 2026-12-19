@@ -20,6 +20,11 @@ export default function RemarkRow({ remark, onUpdate, onDelete, onRepeat }) {
       </td>
 
       <td style={{ padding: 10, border: '1px solid #ccc' }}>
+          {r.locationPrefix && (
+            <div style={{ fontSize: 12, color: '#999', marginBottom: 4 }}>
+              {r.locationPrefix}
+            </div>
+          )}
         <textarea 
           defaultValue={r.description}
           onBlur={(e) => {
