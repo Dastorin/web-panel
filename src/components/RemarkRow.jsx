@@ -1,7 +1,7 @@
 import { formatDateForInput, formatDateForDisplay } from '../utils/dateUtils';
 import { Timestamp } from 'firebase/firestore';
 
-export default function RemarkRow({ remark, onUpdate, onDelete, onRepeat }) {
+export default function RemarkRow({ remark, canRepeat, onUpdate, onDelete, onRepeat }) {
   const r = remark;
 
   return (
@@ -90,7 +90,7 @@ export default function RemarkRow({ remark, onUpdate, onDelete, onRepeat }) {
 
       <td style={{ padding: 10, border: '1px solid #ccc', textAlign: 'center', whiteSpace: 'nowrap' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-          {r.status === 'resolved' && (
+          {canRepeat && (
             <button 
               onClick={() => onRepeat(r)}
               style={{ padding: '5px 10px', background: '#ff9800', color: 'white', border: 'none', borderRadius: 4, cursor: 'pointer' }}

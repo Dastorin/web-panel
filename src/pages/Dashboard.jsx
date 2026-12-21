@@ -1,10 +1,11 @@
 import AddObjectModal from '../components/AddObjectModal';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { signOut } from 'firebase/auth';
-import { collection, getDocs, doc, updateDoc, addDoc, deleteDoc, Timestamp } from 'firebase/firestore';
+import { collection, getDocs, getDocsFromServer, doc, updateDoc, addDoc, deleteDoc, Timestamp, query, where, runTransaction } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import { useAuth } from '../AuthContext';
 import { generateExcel } from '../utils/excelExport';
+import { canRepeatRemark, getParentRemarkIds } from '../utils/remarkUtils';
 
 // Импорт наших новых компонентов
 import ObjectFilter from '../components/ObjectFilter';
@@ -16,6 +17,8 @@ export default function Dashboard() {
   const [remarks, setRemarks] = useState([]);
   const [objects, setObjects] = useState([]);
   const [loading, setLoading] = useState(true);
+  const repeatInProgress = useRef(new Set());
+  const parentIds = getParentRemarkIds(remarks);
   
   // Фильтры
   const [filterObject, setFilterObject] = useState('all');
@@ -110,38 +113,64 @@ export default function Dashboard() {
   };
 
   const handleRepeat = async (remark) => {
-    if (!window.confirm(`Выдать повторно замечание?`)) return;
+    if (repeatInProgress.current.has(remark.id)) return;
+    if (!canRepeatRemark(remark, parentIds)) {
+      alert('Повторно можно выдать только последнее просроченное неустранённое замечание.');
+      return;
+    }
+    if (!window.confirm('Выдать повторно замечание?')) return;
+    repeatInProgress.current.add(remark.id);
+
     try {
-      let cleanText = remark.description;
-      if (cleanText.startsWith('ПОВТОРНО! ')) cleanText = cleanText.substring(10);
-      
-      const today = new Date();
-      const nextWeek = new Date();
-      nextWeek.setDate(today.getDate() + 7);
+      const remarkRef = doc(db, 'remarks', remark.id);
+      const newRemarkRef = doc(collection(db, 'remarks'));
+      const childrenQuery = query(collection(db, 'remarks'), where('parentRemarkId', '==', remark.id));
 
-      const newRemark = {
-        objectId: remark.objectId,
-        objectName: remark.objectName,
-        inspectorUid: null,
-        inspectorFio: userData.fio, 
-        category: remark.category,
-        description: `ПОВТОРНО! ${cleanText}`,
-        issueDate: Timestamp.fromDate(today),
-        status: 'unresolved',
-        deadline: Timestamp.fromDate(nextWeek),
-        resolvedAt: null,
-        letterNumberDate: '',
-        isRepeated: true,
-        parentRemarkId: remark.id,
-        createdAt: Timestamp.now(),
-        updatedAt: Timestamp.now(),
-        updatedBy: userData.fio
-      };
+      await runTransaction(db, async transaction => {
+        // Повторно проверяем актуальное состояние исходного замечания на сервере.
+        const source = await transaction.get(remarkRef);
+        if (!source.exists()) throw new Error('Исходное замечание удалено.');
+        const original = { ...source.data(), id: source.id };
+        if (!canRepeatRemark(original, new Set())) {
+          throw new Error('Замечание больше не является просроченным неустранённым.');
+        }
+        // Дочернее замечание могло появиться после загрузки таблицы.
+        const children = await getDocsFromServer(childrenQuery);
+        if (!children.empty) throw new Error('Замечание уже было выдано повторно.');
 
-      await addDoc(collection(db, 'remarks'), newRemark);
-      fetchData();
+        let cleanText = original.description || '';
+        if (cleanText.startsWith('ПОВТОРНО! ')) cleanText = cleanText.substring(10);
+        const today = new Date();
+        const nextWeek = new Date(today);
+        nextWeek.setDate(today.getDate() + 7);
+
+        // Исходное замечание остаётся без изменений, включая его статус.
+        transaction.set(newRemarkRef, {
+          objectId: original.objectId,
+          objectName: original.objectName,
+          inspectorUid: null,
+          inspectorFio: userData.fio,
+          category: original.category,
+          locationPrefix: original.locationPrefix || '',
+          description: `ПОВТОРНО! ${cleanText}`,
+          issueDate: Timestamp.fromDate(today),
+          status: 'unresolved',
+          deadline: Timestamp.fromDate(nextWeek),
+          resolvedAt: null,
+          letterNumberDate: '',
+          isRepeated: true,
+          parentRemarkId: original.id,
+          createdAt: Timestamp.now(),
+          updatedAt: Timestamp.now(),
+          updatedBy: userData.fio
+        });
+      });
+      await fetchData();
     } catch (error) {
-      alert("Ошибка: " + error.message);
+      alert('Ошибка: ' + error.message);
+      await fetchData();
+    } finally {
+      repeatInProgress.current.delete(remark.id);
     }
   };
 
@@ -263,7 +292,8 @@ export default function Dashboard() {
       </div>
 
       <RemarksTable 
-        remarks={filteredRemarks} 
+        remarks={filteredRemarks}
+        parentIds={parentIds}
         onUpdate={handleUpdateField} 
         onDelete={handleDelete} 
         onRepeat={handleRepeat} 
