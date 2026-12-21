@@ -44,6 +44,15 @@ export const resolveOwnerKey = (remark, owners) => {
 export const isAssignableInspector = owner => owner?.type === 'user' && owner.role === 'inspector' && owner.active;
 export const ownerFields = owner => ({ inspectorUid: owner.uid, inspectorFio: owner.fio });
 
+export const isActIssuer = (owner, managerUid) =>
+  isAssignableInspector(owner) ||
+  (
+    owner?.type === 'user' &&
+    owner.role === 'manager' &&
+    owner.active &&
+    owner.uid === managerUid
+  );
+
 export const selectActRemarks = (remarks, objectId, owner) => remarks
   .filter(r => r.objectId === objectId && r.status === 'unresolved' && matchesOwner(r, owner))
   .sort((a,b) => (a.issueDate?.toMillis?.() || 0) - (b.issueDate?.toMillis?.() || 0) || a.id.localeCompare(b.id));

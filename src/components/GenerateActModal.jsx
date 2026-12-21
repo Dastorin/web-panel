@@ -1,12 +1,15 @@
 import { useState, useEffect, useRef } from 'react';
-import { selectActRemarks, isAssignableInspector } from '../utils/inspectorUtils';
+import { selectActRemarks, isActIssuer } from '../utils/inspectorUtils';
+import { auth } from '../firebase';
 import { addDaysToInput, dateToInput } from '../utils/dateUtils';
 import { fetchActRegistry, generateRegisteredAct } from '../services/actRegistry';
 import ModalFrame,{Field,ErrorText,inputStyle,rowStyle,formStyle,actionsStyle,primaryStyle,secondaryStyle} from './ModalFrame';
 
 const displayObject = object => object ? object.actName || [object.name,object.address].filter(Boolean).join(', ') : '';
 export default function GenerateActModal({objects,owners,remarks,currentFilterObject,managerFio,onClose}) {
-  const inspectors=owners.filter(isAssignableInspector);
+  const inspectors = owners.filter(
+    owner => isActIssuer(owner, auth.currentUser?.uid)
+  );
   const initialObject=objects.find(o=>o.id===currentFilterObject)||objects[0];
   const [form,setForm]=useState(()=>({objectId:initialObject?.id||'',objectTitle:displayObject(initialObject),ownerKey:inspectors[0]?.key||'',deadline:addDaysToInput(dateToInput(),7),recipientFio:'О.В.Калинский',recipientPosition:'начальник участка ООО «ИнжЭнерго»'}));
   const [registry,setRegistry]=useState([]),[registryError,setRegistryError]=useState(''),[registryLoading,setRegistryLoading]=useState(true),[showRegistry,setShowRegistry]=useState(false);

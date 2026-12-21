@@ -1,6 +1,6 @@
 import { collection, doc, getDocsFromServer, query, orderBy, limit, runTransaction, serverTimestamp } from 'firebase/firestore';
-import { db } from '../firebase';
-import { buildOwnerOptions, isAssignableInspector, selectActRemarks } from '../utils/inspectorUtils';
+import { db, auth } from '../firebase';
+import { buildOwnerOptions, isActIssuer, selectActRemarks } from '../utils/inspectorUtils';
 import { actNumber, buildActWorkbook, downloadAct, dateParts } from '../utils/actWorkbook';
 import { dateToInput } from '../utils/dateUtils';
 import logoUrl from '../assets/act-logo.jpeg?url';
@@ -25,7 +25,7 @@ export const generateRegisteredAct = async (form, managerFio) => {
   const logo=new Uint8Array(await response.arrayBuffer());
   const allRemarks=mapDocs(remarksSnap), owners=buildOwnerOptions(mapDocs(usersSnap),allRemarks);
   const owner=owners.find(o=>o.key===form.ownerKey);
-  if(!isAssignableInspector(owner)) throw new Error('Инспектор больше недоступен.');
+  if (!isActIssuer(owner, auth.currentUser?.uid)) throw new Error('Инспектор больше недоступен.');
   const remarks=selectActRemarks(allRemarks,form.objectId,owner);
   if(!remarks.length) throw new Error('У выбранного инспектора нет неустранённых замечаний по этому объекту. Номер не присвоен.');
   const counterRef=doc(db,'actCounters',COUNTER_ID);
