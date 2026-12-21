@@ -1,4 +1,6 @@
 import AddObjectModal from '../components/AddObjectModal';
+import ObjectActCodesModal from '../components/ObjectActCodesModal';
+import { requireActCodes, objectActPrefix } from '../utils/objectActCodes';
 import { useState, useEffect, useRef } from 'react';
 import { signOut } from 'firebase/auth';
 import { collection, getDocsFromServer, getDocFromServer, doc, updateDoc, addDoc, deleteDoc, Timestamp, query, where, runTransaction } from 'firebase/firestore';
@@ -38,6 +40,7 @@ export default function Dashboard() {
   // Модалка
   const [showAddModal, setShowAddModal] = useState(false);
   const [showAddObjectModal, setShowAddObjectModal] = useState(false);
+  const [showObjectCodesModal, setShowObjectCodesModal] = useState(false);
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [showActModal, setShowActModal] = useState(false);
 
@@ -230,23 +233,20 @@ export default function Dashboard() {
     await fetchData();
   };
 
-  const handleAddObject = async (name) => {
-    try {
-      // Вычисляем максимальный sortOrder и прибавляем 10
-      const maxOrder = objects.length > 0 ? Math.max(...objects.map(o => o.sortOrder || 0)) : 0;
-      
-      await addDoc(collection(db, 'objects'), {
-        name: name,
-        sortOrder: maxOrder + 10,
-        active: true
-      });
-      setShowAddObjectModal(false);
-      fetchData();
-    } catch (error) {
-      alert("Ошибка при создании объекта: " + error.message);
-    }
+  const handleAddObject = async (form) => {
+    const codes=requireActCodes(form.actObjectCode,form.actContractorCode);
+    const maxOrder = objects.length > 0 ? Math.max(...objects.map(o => o.sortOrder || 0)) : 0;
+    await addDoc(collection(db, 'objects'), {
+      name: form.name,
+      ...codes,
+      sortOrder: maxOrder + 10,
+      active: true
+    });
+    setShowAddObjectModal(false);
+    await fetchData();
   };
 
+  const missingActCodes=objects.filter(o=>!objectActPrefix(o)).length;
   const filteredRemarks = remarks.filter(r => {
     const matchObj = filterObject === 'all' || r.objectId === filterObject;
     const matchStat = filterStatus === 'all' || r.status === filterStatus;
@@ -290,10 +290,12 @@ export default function Dashboard() {
           />
           <button 
             onClick={() => setShowAddObjectModal(true)}
+            disabled={!!dataError}
             style={{ marginTop: 8, padding: '6px 12px', background: '#e0e0e0', border: '1px solid #ccc', borderRadius: 4, cursor: 'pointer', fontSize: 13 }}
           >
             + Добавить объект в список
           </button>
+          <button onClick={()=>setShowObjectCodesModal(true)} disabled={!!dataError} style={{marginTop:8,marginLeft:8,padding:'6px 12px',background:'#e0e0e0',border:'1px solid #ccc',borderRadius:4,cursor:'pointer',fontSize:13}}>Обозначения для актов{missingActCodes? ` (${missingActCodes} не заполнено)`:''}</button>
         </div>
         
         {/* Правая часть: Экспорт и Добавление замечания */}
@@ -347,11 +349,8 @@ export default function Dashboard() {
       {showActModal && <GenerateActModal objects={objects} owners={owners} remarks={remarks} currentFilterObject={filterObject} managerFio={userData.fio} onClose={()=>setShowActModal(false)}/>}
 
       {/* Модалка добавления объекта */}
-      <AddObjectModal 
-        isOpen={showAddObjectModal} 
-        onClose={() => setShowAddObjectModal(false)} 
-        onAdd={handleAddObject}
-      />
+      {showAddObjectModal && <AddObjectModal onClose={()=>setShowAddObjectModal(false)} onAdd={handleAddObject}/>}
+      {showObjectCodesModal && <ObjectActCodesModal objects={objects} onClose={()=>setShowObjectCodesModal(false)} onRefresh={fetchData}/>}
 
     </div>
   );

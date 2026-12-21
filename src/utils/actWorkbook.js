@@ -1,4 +1,5 @@
 import { ACT_TEMPLATE } from './actTemplateData.js';
+import { isActPrefix } from './objectActCodes.js';
 
 const encoder = new TextEncoder();
 const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
@@ -16,7 +17,11 @@ export const dateParts = value => {
   if (new Date(time).toISOString().slice(0,10) !== value) throw new Error('Некорректная дата акта.');
   return { year:y, month:months[Number(m)-1], day:String(Number(d)), display:`${d}.${m}.${y}`, serial:(time-Date.UTC(1899,11,30))/86400000 };
 };
-export const actNumber = (sequence, date) => `№ИНЖ-МСК_${sequence} от ${dateParts(date).display}`;
+export const actNumber = (sequence, date, prefix) => {
+  if (!isActPrefix(prefix)) throw new Error('Некорректный префикс акта.');
+  if (!Number.isSafeInteger(sequence) || sequence<1) throw new Error('Некорректный номер акта.');
+  return `№${prefix}_${sequence} от ${dateParts(date).display}`;
+};
 
 // Wrap at conservative widths from the supplied 12 pt merged columns. Do not lose data.
 const wrapLines = (value, width) => {
@@ -65,10 +70,10 @@ const rowXml = (row, index, overrides={}, height=row.h) => {
 const entry = (value, style) => ({value,style});
 
 // Generate the supplied form, using only static template layout and current report data.
-export const buildActParts = ({ sequence, date, deadline, objectTitle, issuerFio, recipientFio, recipientPosition, remarks }, logoBytes) => {
+export const buildActParts = ({ sequence, date, prefix, deadline, objectTitle, issuerFio, recipientFio, recipientPosition, remarks }, logoBytes) => {
   if (!Number.isSafeInteger(sequence) || sequence<1) throw new Error('Некорректный номер акта.');
   if (!remarks.length) throw new Error('Нет неустранённых замечаний для акта.');
-  const issue=dateParts(date), due=dateParts(deadline), number=actNumber(sequence,date);
+  const issue=dateParts(date), due=dateParts(deadline), number=actNumber(sequence,date,prefix);
   const details=makeActDetailRows(remarks); const shift=details.length-3; const endRow=37+shift;
   if (endRow>1048576) throw new Error('Акт превышает размер листа Excel.');
   const rows=[];

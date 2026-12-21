@@ -1,48 +1,32 @@
-import { useState, useEffect } from 'react';
+import { useState, useRef } from 'react';
+import { normalizeActCode, requireActCodes, objectActPrefix } from '../utils/objectActCodes';
+import ModalFrame,{Field,ErrorText,inputStyle,rowStyle,formStyle,actionsStyle,primaryStyle,secondaryStyle} from './ModalFrame';
 
-export default function AddObjectModal({ isOpen, onClose, onAdd }) {
-  const [name, setName] = useState('');
-
-  useEffect(() => {
-    if (isOpen) setName('');
-  }, [isOpen]);
-
-  if (!isOpen) return null;
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    if (!name.trim()) {
-      alert("Введите название объекта");
-      return;
-    }
-    onAdd(name.trim());
+export default function AddObjectModal({onClose,onAdd}) {
+  const [name,setName]=useState(''),[objectCode,setObjectCode]=useState(''),[contractorCode,setContractorCode]=useState('');
+  const [saving,setSaving]=useState(false),[error,setError]=useState('');
+  const lock=useRef(false);
+  const prefix=objectActPrefix({actObjectCode:objectCode,actContractorCode:contractorCode});
+  const handleSubmit=async e=>{
+    e.preventDefault();if(lock.current)return;setError('');
+    try {
+      if(!name.trim()) throw new Error('Введите название объекта.');
+      const codes=requireActCodes(objectCode,contractorCode);
+      lock.current=true;setSaving(true);
+      await onAdd({name:name.trim(),...codes});
+    } catch(e) {setError(e.message);}
+    finally {lock.current=false;setSaving(false);}
   };
-
-  return (
-    <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 100 }}>
-      <div style={{ background: 'white', padding: 25, borderRadius: 8, width: 400, maxWidth: '95%' }}>
-        <h3 style={{ marginTop: 0 }}>Добавление объекта</h3>
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 15 }}>
-          
-          <div>
-            <label style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>Название объекта *</label>
-            <input 
-              type="text" 
-              value={name} 
-              onChange={(e) => setName(e.target.value)} 
-              placeholder="Например: Корпус 200"
-              required 
-              style={{ width: '100%', padding: 8, boxSizing: 'border-box' }} 
-            />
-          </div>
-
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 10 }}>
-            <button type="button" onClick={onClose} style={{ padding: '10px 20px', border: '1px solid #ccc', background: 'white', borderRadius: 4, cursor: 'pointer' }}>Отмена</button>
-            <button type="submit" style={{ padding: '10px 20px', background: '#2196F3', color: 'white', border: 'none', borderRadius: 4, cursor: 'pointer' }}>Создать</button>
-          </div>
-
-        </form>
+  return <ModalFrame title="Добавление объекта" width={500}>
+    <form onSubmit={handleSubmit} style={formStyle}>
+      <Field label="Название объекта *"><input value={name} onChange={e=>setName(e.target.value)} placeholder="Например: Корпус 200" required disabled={saving} style={inputStyle}/></Field>
+      <div style={rowStyle}>
+        <Field label="Обозначение объекта для акта *"><input value={objectCode} onChange={e=>setObjectCode(normalizeActCode(e.target.value))} placeholder="200 или МСК" maxLength={3} minLength={3} required disabled={saving} style={inputStyle}/></Field>
+        <Field label="Обозначение генподрядчика *"><input value={contractorCode} onChange={e=>setContractorCode(normalizeActCode(e.target.value))} placeholder="ИНЖ или РОТ" maxLength={3} minLength={3} required disabled={saving} style={inputStyle}/></Field>
       </div>
-    </div>
-  );
+      <div style={{fontSize:13,color:'#555'}}>По три буквы или цифры. Префикс акта: <strong>{prefix||'—'}</strong></div>
+      <ErrorText error={error}/>
+      <div style={actionsStyle}><button type="button" onClick={onClose} disabled={saving} style={secondaryStyle}>Отмена</button><button type="submit" disabled={saving||!prefix} style={primaryStyle}>{saving?'Сохранение…':'Создать'}</button></div>
+    </form>
+  </ModalFrame>;
 }
