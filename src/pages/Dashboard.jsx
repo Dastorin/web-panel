@@ -1,11 +1,16 @@
 import AddObjectModal from '../components/AddObjectModal';
 import { useState, useEffect, useRef } from 'react';
 import { signOut } from 'firebase/auth';
-import { collection, getDocs, getDocsFromServer, doc, updateDoc, addDoc, deleteDoc, Timestamp, query, where, runTransaction } from 'firebase/firestore';
+import { collection, getDocsFromServer, getDocFromServer, doc, updateDoc, addDoc, deleteDoc, Timestamp, query, where, runTransaction } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import { useAuth } from '../AuthContext';
 import { generateExcel } from '../utils/excelExport';
 import { canRepeatRemark, getParentRemarkIds } from '../utils/remarkUtils';
+import { formatDateForInput, parseDateInput } from '../utils/dateUtils';
+import { buildOwnerOptions, isAssignableInspector, ownerFields } from '../utils/inspectorUtils';
+import { assignInspector } from '../services/remarkAdmin';
+import TransferRemarksModal from '../components/TransferRemarksModal';
+import GenerateActModal from '../components/GenerateActModal';
 
 // Импорт наших новых компонентов
 import ObjectFilter from '../components/ObjectFilter';
@@ -16,9 +21,15 @@ export default function Dashboard() {
   const { userData } = useAuth();
   const [remarks, setRemarks] = useState([]);
   const [objects, setObjects] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [dataError, setDataError] = useState('');
   const [loading, setLoading] = useState(true);
   const repeatInProgress = useRef(new Set());
   const parentIds = getParentRemarkIds(remarks);
+  const owners = buildOwnerOptions(users, remarks);
+  const inspectors = owners.filter(isAssignableInspector);
+  const managerOwnerKey = `uid:${auth.currentUser?.uid || ''}`;
+  const assignables = owners.filter(o => isAssignableInspector(o) || (o.key === managerOwnerKey && o.type === 'user' && o.active));
   
   // Фильтры
   const [filterObject, setFilterObject] = useState('all');
@@ -27,22 +38,24 @@ export default function Dashboard() {
   // Модалка
   const [showAddModal, setShowAddModal] = useState(false);
   const [showAddObjectModal, setShowAddObjectModal] = useState(false);
+  const [showTransferModal, setShowTransferModal] = useState(false);
+  const [showActModal, setShowActModal] = useState(false);
 
   const fetchData = async () => {
-    setLoading(true);
+    setDataError('');
     try {
-      const objSnap = await getDocs(collection(db, 'objects'));
-      const objs = objSnap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.sortOrder - b.sortOrder);
-      setObjects(objs);
-
-      const remSnap = await getDocs(collection(db, 'remarks'));
-      const rems = remSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-      rems.sort((a, b) => b.issueDate.toMillis() - a.issueDate.toMillis());
-      setRemarks(rems);
+      const [objSnap,remSnap,userSnap] = await Promise.all([
+        getDocsFromServer(collection(db, 'objects')),
+        getDocsFromServer(collection(db, 'remarks')),
+        getDocsFromServer(collection(db, 'users')),
+      ]);
+      setObjects(objSnap.docs.map(d => ({ ...d.data(), id: d.id })).sort((a,b)=>(a.sortOrder||0)-(b.sortOrder||0)));
+      setUsers(userSnap.docs.map(d=>({...d.data(),id:d.id})));
+      setRemarks(remSnap.docs.map(d=>({...d.data(),id:d.id})).sort((a,b)=>(b.issueDate?.toMillis?.()||0)-(a.issueDate?.toMillis?.()||0)));
     } catch (error) {
-      console.error("Ошибка загрузки:", error);
-    }
-    setLoading(false);
+      console.error('Ошибка загрузки:',error);
+      setDataError('Не удалось получить актуальные данные: '+error.message);
+    } finally {setLoading(false);}
   };
 
   useEffect(() => {
@@ -53,11 +66,18 @@ export default function Dashboard() {
     try {
       const remarkRef = doc(db, 'remarks', remarkId);
       let updateData = { [field]: value, updatedAt: Timestamp.now(), updatedBy: userData.fio };
+      if (field === 'issueDate' || field === 'deadline') {
+        const date = parseDateInput(value);
+        const current = remarks.find(r=>r.id===remarkId);
+        const other = formatDateForInput(current?.[field === 'issueDate' ? 'deadline' : 'issueDate']);
+        if(other && ((field==='issueDate' && value>other) || (field==='deadline' && value<other))) throw new Error('Дата выдачи не может быть позже дедлайна. При необходимости сначала исправьте вторую дату.');
+        updateData[field] = Timestamp.fromDate(date);
+      }
 
       if (field === 'status') {
         if (value === 'resolved') {
           const remark = remarks.find(r => r.id === remarkId);
-          if (!remark.resolvedAt) updateData.resolvedAt = Timestamp.now();
+          if (!remark?.resolvedAt) updateData.resolvedAt = Timestamp.now();
         } else {
           updateData.resolvedAt = null;
         }
@@ -65,9 +85,21 @@ export default function Dashboard() {
 
       await updateDoc(remarkRef, updateData);
       setRemarks(prev => prev.map(r => r.id === remarkId ? { ...r, ...updateData } : r));
+      return true;
     } catch (error) {
       alert("Ошибка при сохранении: " + error.message);
+      return false;
     }
+  };
+
+  const handleAssignInspector = async (remarkId, ownerKey) => {
+    const target=inspectors.find(o=>o.key===ownerKey);
+    if(!target) return;
+    if(!window.confirm(`Передать замечание инспектору ${target.fio}?`))return;
+    try {
+      const newOwner=await assignInspector(remarkId,target.uid,userData.fio);
+      setRemarks(prev=>prev.map(r=>r.id===remarkId?{...r,...ownerFields(newOwner),updatedAt:Timestamp.now(),updatedBy:userData.fio}:r));
+    } catch(error) {alert('Ошибка при назначении инспектора: '+error.message);await fetchData();}
   };
 
   const handleDelete = async (remarkId) => {
@@ -175,29 +207,27 @@ export default function Dashboard() {
   };
 
   const handleAddSubmit = async (formData) => {
-    try {
-      const obj = objects.find(o => o.id === formData.objectId);
-      
-      const newRemarkData = {
-        ...formData,
-        objectName: obj ? obj.name : '',
-        inspectorUid: null,
-        issueDate: Timestamp.fromDate(new Date(formData.issueDate)),
-        deadline: Timestamp.fromDate(new Date(formData.deadline)),
-        resolvedAt: formData.status === 'resolved' ? Timestamp.now() : null,
-        isRepeated: false,
-        parentRemarkId: null,
-        createdAt: Timestamp.now(),
-        updatedAt: Timestamp.now(),
-        updatedBy: userData.fio
-      };
-
-      await addDoc(collection(db, 'remarks'), newRemarkData);
-      setShowAddModal(false);
-      fetchData();
-    } catch (error) {
-      alert("Ошибка при создании: " + error.message);
-    }
+    const obj=objects.find(o=>o.id===formData.objectId);
+    const owner=assignables.find(o=>o.key===formData.ownerKey);
+    if(!obj||!owner)throw new Error('Выберите существующий объект и инспектора.');
+    const profile=await getDocFromServer(doc(db,'users',owner.uid));
+    if(!profile.exists()||profile.data().active===false||!profile.data().fio?.trim()||!(profile.data().role==='inspector'||(profile.data().role==='manager'&&owner.uid===auth.currentUser?.uid))) throw new Error('Пользователь недоступен. Обновите список.');
+    const issueDate=parseDateInput(formData.issueDate),deadline=parseDateInput(formData.deadline);
+    if(deadline<issueDate)throw new Error('Дедлайн не может быть раньше даты выдачи.');
+    const data=formData;
+    // Persist only the actual Firestore model fields, not the UI select key.
+    const newRemarkData = {
+      objectId:data.objectId,objectName:obj.name,
+      inspectorUid:owner.uid,inspectorFio:profile.data().fio.trim(),
+      category:data.category,status:data.status,description:data.description.trim(),locationPrefix:data.locationPrefix,
+      letterNumberDate:data.letterNumberDate||'',
+      issueDate:Timestamp.fromDate(issueDate),deadline:Timestamp.fromDate(deadline),
+      resolvedAt:data.status==='resolved'?Timestamp.now():null,
+      isRepeated:false,parentRemarkId:null,createdAt:Timestamp.now(),updatedAt:Timestamp.now(),updatedBy:userData.fio
+    };
+    await addDoc(collection(db,'remarks'),newRemarkData);
+    setShowAddModal(false);
+    await fetchData();
   };
 
   const handleAddObject = async (name) => {
@@ -246,6 +276,7 @@ export default function Dashboard() {
         <button onClick={() => signOut(auth)} style={{ padding: '8px 16px' }}>Выйти</button>
       </div>
 
+      {dataError && <div role="alert" style={{padding:12,background:'#ffebee',color:'#b71c1c',marginBottom:12}}>{dataError} <button onClick={fetchData}>Повторить</button></div>}
       {/* Фильтры и кнопки */}
       <div style={{ marginBottom: 15, display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 10 }}>
         
@@ -266,7 +297,9 @@ export default function Dashboard() {
         </div>
         
         {/* Правая часть: Экспорт и Добавление замечания */}
-        <div style={{ display: 'flex', gap: 10 }}>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <button onClick={()=>setShowTransferModal(true)} disabled={!!dataError} style={{padding:'10px 16px',background:'#1976D2',color:'#fff',border:0,borderRadius:4,cursor:'pointer',fontSize:14}}>Передать замечания</button>
+          <button onClick={()=>setShowActModal(true)} disabled={!!dataError} style={{padding:'10px 16px',background:'#6A1B9A',color:'#fff',border:0,borderRadius:4,cursor:'pointer',fontSize:14}}>Сформировать АКТ</button>
           <button 
             onClick={handleExport}
             style={{ padding: '10px 20px', background: '#217346', color: 'white', border: 'none', borderRadius: 4, cursor: 'pointer', fontSize: 16, fontWeight: 'bold' }}
@@ -294,19 +327,24 @@ export default function Dashboard() {
       <RemarksTable 
         remarks={filteredRemarks}
         parentIds={parentIds}
+        owners={owners}
+        inspectors={inspectors}
+        onAssignInspector={handleAssignInspector}
         onUpdate={handleUpdateField} 
         onDelete={handleDelete} 
         onRepeat={handleRepeat} 
       />
 
-      <AddRemarkModal 
-        isOpen={showAddModal} 
-        onClose={() => setShowAddModal(false)} 
-        objects={objects} 
-        currentFilterObject={filterObject} 
-        userData={userData} 
-        onAdd={handleAddSubmit} 
-      />
+      {showAddModal && <AddRemarkModal
+        onClose={()=>setShowAddModal(false)}
+        objects={objects}
+        currentFilterObject={filterObject}
+        assignables={assignables}
+        defaultOwnerKey={managerOwnerKey}
+        onAdd={handleAddSubmit}
+      />}
+      {showTransferModal && <TransferRemarksModal owners={owners} remarks={remarks} managerFio={userData.fio} onRefresh={fetchData} onClose={()=>setShowTransferModal(false)}/>}
+      {showActModal && <GenerateActModal objects={objects} owners={owners} remarks={remarks} currentFilterObject={filterObject} managerFio={userData.fio} onClose={()=>setShowActModal(false)}/>}
 
       {/* Модалка добавления объекта */}
       <AddObjectModal 

@@ -1,7 +1,7 @@
 import RemarkRow from './RemarkRow';
 import { canRepeatRemark } from '../utils/remarkUtils';
 
-export default function RemarksTable({ remarks, parentIds, onUpdate, onDelete, onRepeat }) {
+export default function RemarksTable({ remarks, parentIds, owners, inspectors, onAssignInspector, onUpdate, onDelete, onRepeat }) {
   return (
     <div style={{ maxHeight: '65vh', overflowY: 'auto', border: '1px solid #ccc', borderRadius: 4 }}>
       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14 }}>
@@ -25,6 +25,9 @@ export default function RemarksTable({ remarks, parentIds, onUpdate, onDelete, o
               key={r.id} 
               remark={r}
               canRepeat={canRepeatRemark(r, parentIds)}
+              owners={owners}
+              inspectors={inspectors}
+              onAssignInspector={onAssignInspector}
               onUpdate={onUpdate} 
               onDelete={onDelete} 
               onRepeat={onRepeat} 

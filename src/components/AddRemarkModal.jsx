@@ -1,113 +1,61 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { collection, getDocsFromServer, query, where } from 'firebase/firestore';
+import { db } from '../firebase';
+import { addDaysToInput, dateToInput } from '../utils/dateUtils';
+import ModalFrame, { Field, ErrorText, inputStyle, rowStyle, formStyle, actionsStyle, primaryStyle, secondaryStyle } from './ModalFrame';
 
-export default function AddRemarkModal({ isOpen, onClose, objects, currentFilterObject, userData, onAdd }) {
-  const [formData, setFormData] = useState({});
-
-  useEffect(() => {
-    if (isOpen) {
-      setFormData({
-        objectId: currentFilterObject !== 'all' ? currentFilterObject : (objects[0]?.id || ''),
-        inspectorFio: userData?.fio || '',
-        category: 'blocking',
-        status: 'unresolved',
-        issueDate: new Date().toISOString().split('T')[0],
-        deadline: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-        description: '',
-        letterNumberDate: ''
-      });
-    }
-  }, [isOpen, currentFilterObject, objects, userData]);
-
-  if (!isOpen) return null;
-
-  const handleChange = (e) => {
-    const { name, value } = e.target;
-    let updatedData = { ...formData, [name]: value };
-
-    if (name === 'issueDate') {
-      const issueDate = new Date(value);
-      if (!isNaN(issueDate.getTime())) {
-        issueDate.setDate(issueDate.getDate() + 7);
-        updatedData.deadline = issueDate.toISOString().split('T')[0];
-      }
-    }
-    setFormData(updatedData);
+// Mounted only while open, so a change in the background table cannot reset the user's form.
+export default function AddRemarkModal({ onClose, objects, currentFilterObject, assignables, defaultOwnerKey, onAdd }) {
+  const [form,setForm]=useState(()=>({objectId:currentFilterObject!=='all'&&objects.some(o=>o.id===currentFilterObject)?currentFilterObject:objects[0]?.id||'',ownerKey:assignables.some(o=>o.key===defaultOwnerKey)?defaultOwnerKey:assignables[0]?.key||'',category:'blocking',status:'unresolved',issueDate:dateToInput(),deadline:addDaysToInput(dateToInput(),7),description:'',letterNumberDate:''}));
+  const [floors,setFloors]=useState([]),[floor,setFloor]=useState('general'),[roomIndex,setRoomIndex]=useState('');
+  const [expLoading,setExpLoading]=useState(false),[expError,setExpError]=useState(''),[error,setError]=useState(''),[saving,setSaving]=useState(false),[retry,setRetry]=useState(0);
+  const lock=useRef(false);
+  useEffect(()=>{
+    let cancelled=false;
+    setFloors([]);setFloor('general');setRoomIndex('');setExpError('');
+    if(!form.objectId){setExpLoading(false);return undefined;}
+    setExpLoading(true);
+    getDocsFromServer(query(collection(db,'explications'),where('objectId','==',form.objectId))).then(snapshot=>{
+      if(!cancelled)setFloors(snapshot.docs.map(d=>d.data()).filter(f=>Array.isArray(f.rooms)).sort((a,b)=>a.floor-b.floor));
+    }).catch(e=>{if(!cancelled)setExpError(`Не удалось загрузить экспликацию: ${e.message}`);}).finally(()=>{if(!cancelled)setExpLoading(false);});
+    return ()=>{cancelled=true;};
+  },[form.objectId,retry]);
+  const floorData=floors.find(f=>String(f.floor)===floor), rooms=floorData?.rooms||[];
+  const change=e=>{const {name,value}=e.target; if(name==='objectId'){setFloors([]);setFloor('general');setRoomIndex('');setExpLoading(true);} setForm(prev=>({...prev,[name]:value,...(name==='issueDate'&&value?{deadline:addDaysToInput(value,7)}:{})}));};
+  const submit=async e=>{
+    e.preventDefault();if(lock.current)return;setError('');
+    if(!form.objectId||!form.ownerKey||!form.description.trim()||!form.issueDate||!form.deadline){setError('Заполните объект, инспектора, даты и описание.');return;}
+    if(form.deadline<form.issueDate){setError('Срок устранения не может быть раньше даты выдачи.');return;}
+    const room=rooms[Number(roomIndex)];
+    if(floor!=='general'&&(!floorData||roomIndex===''||!room)){setError('Выберите помещение или «Общее».');return;}
+    const locationPrefix=floor==='general'?'Общее':`Этаж ${floorData.floor}, помещение ${room.number} "${room.name}"`;
+    lock.current=true;setSaving(true);
+    try{await onAdd({...form,description:form.description.trim(),locationPrefix});}catch(e){setError(e.message);}finally{lock.current=false;setSaving(false);}
   };
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    if (!formData.objectId || !formData.description.trim()) {
-      alert("Заполните обязательные поля: Объект и Описание");
-      return;
-    }
-    onAdd(formData);
-  };
-
-  return (
-    <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 100 }}>
-      <div style={{ background: 'white', padding: 25, borderRadius: 8, width: 600, maxWidth: '95%', maxHeight: '90vh', overflowY: 'auto' }}>
-        <h3 style={{ marginTop: 0 }}>Добавление замечания</h3>
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 15 }}>
-          
-          <div style={{ display: 'flex', gap: 10 }}>
-            <div style={{ flex: 1 }}>
-              <label style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>Объект *</label>
-              <select name="objectId" value={formData.objectId} onChange={handleChange} required style={{ width: '100%', padding: 8 }}>
-                <option value="" disabled>Выберите объект</option>
-                {objects.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
-              </select>
-            </div>
-            <div style={{ flex: 1 }}>
-              <label style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>Инспектор (ФИО)</label>
-              <input type="text" name="inspectorFio" value={formData.inspectorFio} onChange={handleChange} style={{ width: '100%', padding: 8, boxSizing: 'border-box' }} />
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: 10 }}>
-            <div style={{ flex: 1 }}>
-              <label style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>Влияние</label>
-              <select name="category" value={formData.category} onChange={handleChange} style={{ width: '100%', padding: 8 }}>
-                <option value="blocking">Препятствует</option>
-                <option value="non_blocking">Не препятствует</option>
-              </select>
-            </div>
-            <div style={{ flex: 1 }}>
-              <label style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>Статус</label>
-              <select name="status" value={formData.status} onChange={handleChange} style={{ width: '100%', padding: 8 }}>
-                <option value="unresolved">Не устранено</option>
-                <option value="resolved">Устранено</option>
-              </select>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: 10 }}>
-            <div style={{ flex: 1 }}>
-              <label style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>Дата выдачи *</label>
-              <input type="date" name="issueDate" value={formData.issueDate} onChange={handleChange} required style={{ width: '100%', padding: 8, boxSizing: 'border-box' }} />
-            </div>
-            <div style={{ flex: 1 }}>
-              <label style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>Дедлайн</label>
-              <input type="date" name="deadline" value={formData.deadline} onChange={handleChange} style={{ width: '100%', padding: 8, boxSizing: 'border-box' }} />
-            </div>
-          </div>
-
-          <div>
-            <label style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>Описание *</label>
-            <textarea name="description" value={formData.description} onChange={handleChange} required style={{ width: '100%', minHeight: 100, padding: 8, boxSizing: 'border-box', resize: 'vertical' }} />
-          </div>
-
-          <div>
-            <label style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>Номер и дата письма</label>
-            <input type="text" name="letterNumberDate" value={formData.letterNumberDate} onChange={handleChange} placeholder="Например: 2025.12.30_№909_..." style={{ width: '100%', padding: 8, boxSizing: 'border-box' }} />
-          </div>
-
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 10 }}>
-            <button type="button" onClick={onClose} style={{ padding: '10px 20px', border: '1px solid #ccc', background: 'white', borderRadius: 4, cursor: 'pointer' }}>Отмена</button>
-            <button type="submit" style={{ padding: '10px 20px', background: '#4CAF50', color: 'white', border: 'none', borderRadius: 4, cursor: 'pointer' }}>Создать</button>
-          </div>
-
-        </form>
+  return <ModalFrame title="Добавление замечания">
+    <form onSubmit={submit} style={formStyle}>
+      <div style={rowStyle}>
+        <Field label="Объект *"><select name="objectId" value={form.objectId} onChange={change} required style={inputStyle}><option value="" disabled>Выберите объект</option>{objects.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></Field>
+        <Field label="Инспектор (ФИО) *"><select name="ownerKey" value={form.ownerKey} onChange={change} required style={inputStyle}><option value="" disabled>Выберите инспектора</option>{assignables.map(o=><option key={o.key} value={o.key}>{o.label}</option>)}</select></Field>
       </div>
-    </div>
-  );
+      <div style={rowStyle}>
+        <Field label="Этаж"><select value={floor} disabled={expLoading} onChange={e=>{setFloor(e.target.value);setRoomIndex('');}} style={inputStyle}><option value="general">{expLoading?'Загрузка этажей…':'Общее'}</option>{floors.map(f=><option key={String(f.floor)} value={String(f.floor)}>Этаж {f.floor}</option>)}</select></Field>
+        {floor!=='general'&&<Field label="Помещение *"><select value={roomIndex} onChange={e=>setRoomIndex(e.target.value)} required style={inputStyle}><option value="" disabled>Выберите помещение</option>{rooms.map((r,i)=><option key={`${r.number}-${i}`} value={String(i)}>{r.number} — {r.name}</option>)}</select></Field>}
+      </div>
+      {expError&&<div><ErrorText error={expError}/><button type="button" onClick={()=>setRetry(x=>x+1)} style={{...secondaryStyle,marginTop:5}}>Повторить загрузку</button></div>}
+      {!expLoading&&!expError&&!floors.length&&<div style={{fontSize:12,color:'#666'}}>Для объекта нет экспликации. Можно создать общее замечание.</div>}
+      <div style={rowStyle}>
+        <Field label="Влияние"><select name="category" value={form.category} onChange={change} style={inputStyle}><option value="blocking">Препятствует</option><option value="non_blocking">Не препятствует</option></select></Field>
+        <Field label="Статус"><select name="status" value={form.status} onChange={change} style={inputStyle}><option value="unresolved">Не устранено</option><option value="resolved">Устранено</option></select></Field>
+      </div>
+      <div style={rowStyle}>
+        <Field label="Дата выдачи *"><input type="date" name="issueDate" value={form.issueDate} onChange={change} required style={inputStyle}/></Field>
+        <Field label="Дедлайн *"><input type="date" name="deadline" value={form.deadline} min={form.issueDate||undefined} onChange={change} required style={inputStyle}/></Field>
+      </div>
+      <Field label="Описание *"><textarea name="description" value={form.description} onChange={change} required style={{...inputStyle,minHeight:100,resize:'vertical'}}/></Field>
+      <Field label="Номер и дата письма"><input name="letterNumberDate" value={form.letterNumberDate} onChange={change} style={inputStyle}/></Field>
+      <ErrorText error={error}/>
+      <div style={actionsStyle}><button type="button" disabled={saving} onClick={onClose} style={secondaryStyle}>Отмена</button><button type="submit" disabled={saving||expLoading} style={primaryStyle}>{saving?'Сохранение…':'Создать'}</button></div>
+    </form>
+  </ModalFrame>;
 }
