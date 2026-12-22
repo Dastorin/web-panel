@@ -18,7 +18,7 @@ export const buildOwnerOptions = (users, remarks = []) => {
   for(const owner of byKey.values()) {
     owner.matchByFio=!!owner.fio&&nameCount.get(owner.fio)===1;
     const suffix=owner.type==='orphan'?` (профиль удалён, ${owner.uid.slice(-6)})`:
-      `${nameCount.get(owner.fio)>1?` [${owner.email||owner.uid.slice(-6)}]`:''}${!owner.active?' (неактивен)':''}${owner.role==='manager'?' (руководитель)':''}`;
+      `${nameCount.get(owner.fio)>1?` [${owner.email||owner.uid.slice(-6)}]`:''}${!owner.active?' (неактивен)':''}`;
     owner.label=`${owner.fio||'Неизвестный инспектор'}${suffix}`;
   }
   for(const remark of remarks) {
