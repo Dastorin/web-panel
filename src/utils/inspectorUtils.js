@@ -41,14 +41,30 @@ export const resolveOwnerKey = (remark, owners) => {
   return owners.find(owner => matchesOwner(remark, owner))?.key || '';
 };
 
-export const isAssignableInspector = owner => owner?.type === 'user' && owner.role === 'inspector' && owner.active;
+export const isAssignableInspector = owner => owner?.type === 'user' && ['inspector','manager'].includes(owner.role) && owner.active;
 export const ownerFields = owner => ({ inspectorUid: owner.uid, inspectorFio: owner.fio });
 
 export const selectActRemarks = (remarks, objectId, owner) => remarks
   .filter(r => r.objectId === objectId && r.status === 'unresolved' && matchesOwner(r, owner))
   .sort((a,b) => (a.issueDate?.toMillis?.() || 0) - (b.issueDate?.toMillis?.() || 0) || a.id.localeCompare(b.id));
 
-// A manager can issue their own acts without becoming an assignment target.
-export const isActIssuer = (owner, managerUid) =>
-  isAssignableInspector(owner) ||
-  (owner?.type === 'user' && owner.role === 'manager' && owner.active && owner.uid === managerUid);
+// Inspectors and active managers can receive remarks and issue acts.
+export const isActIssuer = isAssignableInspector;
+
+// The source must have remarks but no current profile. A replacement is not a
+// transfer to a different person: match the exact old UID and same FIO.
+export const isReplacementSource = owner => owner?.type === 'orphan' && !!owner.uid && !!owner.fio;
+export const isReplacementTarget = (source,target) =>
+  isReplacementSource(source) && isAssignableInspector(target) &&
+  source.uid!==target.uid && source.fio===target.fio;
+
+export const isLegacyRemarkFor = (remark,source) =>
+  !remark.inspectorUid && !!source?.fio && cleanFio(remark.inspectorFio)===source.fio;
+
+export const canIncludeReplacementLegacy = (source,target,owners) =>
+  isReplacementTarget(source,target) &&
+  owners.filter(o=>o.uid && o.fio===source.fio).every(o=>o.uid===source.uid||o.uid===target.uid);
+
+export const replacementCandidates = (remarks,source,includeLegacy=false) =>
+  isReplacementSource(source) ? remarks.filter(r=>
+    r.inspectorUid===source.uid || (includeLegacy && isLegacyRemarkFor(r,source))) : [];

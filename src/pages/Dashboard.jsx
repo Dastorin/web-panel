@@ -12,6 +12,7 @@ import { formatDateForInput, parseDateInput } from '../utils/dateUtils';
 import { buildOwnerOptions, isAssignableInspector, ownerFields } from '../utils/inspectorUtils';
 import { assignInspector } from '../services/remarkAdmin';
 import TransferRemarksModal from '../components/TransferRemarksModal';
+import AccountReplacementModal from '../components/AccountReplacementModal';
 import GenerateActModal from '../components/GenerateActModal';
 
 // Импорт наших новых компонентов
@@ -31,7 +32,7 @@ export default function Dashboard() {
   const owners = buildOwnerOptions(users, remarks);
   const inspectors = owners.filter(isAssignableInspector);
   const managerOwnerKey = `uid:${auth.currentUser?.uid || ''}`;
-  const assignables = owners.filter(o => isAssignableInspector(o) || (o.key === managerOwnerKey && o.type === 'user' && o.active));
+  const assignables = inspectors;
   
   // Фильтры
   const [filterObject, setFilterObject] = useState('all');
@@ -42,6 +43,7 @@ export default function Dashboard() {
   const [showAddObjectModal, setShowAddObjectModal] = useState(false);
   const [showObjectCodesModal, setShowObjectCodesModal] = useState(false);
   const [showTransferModal, setShowTransferModal] = useState(false);
+  const [showAccountReplacementModal, setShowAccountReplacementModal] = useState(false);
   const [showActModal, setShowActModal] = useState(false);
 
   const fetchData = async () => {
@@ -214,7 +216,7 @@ export default function Dashboard() {
     const owner=assignables.find(o=>o.key===formData.ownerKey);
     if(!obj||!owner)throw new Error('Выберите существующий объект и инспектора.');
     const profile=await getDocFromServer(doc(db,'users',owner.uid));
-    if(!profile.exists()||profile.data().active===false||!profile.data().fio?.trim()||!(profile.data().role==='inspector'||(profile.data().role==='manager'&&owner.uid===auth.currentUser?.uid))) throw new Error('Пользователь недоступен. Обновите список.');
+    if(!profile.exists()||profile.data().active===false||!profile.data().fio?.trim()||!['inspector','manager'].includes(profile.data().role)) throw new Error('Пользователь недоступен. Обновите список.');
     const issueDate=parseDateInput(formData.issueDate),deadline=parseDateInput(formData.deadline);
     if(deadline<issueDate)throw new Error('Дедлайн не может быть раньше даты выдачи.');
     const data=formData;
@@ -301,6 +303,7 @@ export default function Dashboard() {
         {/* Правая часть: Экспорт и Добавление замечания */}
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <button onClick={()=>setShowTransferModal(true)} disabled={!!dataError} style={{padding:'10px 16px',background:'#1976D2',color:'#fff',border:0,borderRadius:4,cursor:'pointer',fontSize:14}}>Передать замечания</button>
+          <button onClick={()=>setShowAccountReplacementModal(true)} disabled={!!dataError} style={{padding:'10px 16px',background:'#546E7A',color:'#fff',border:0,borderRadius:4,cursor:'pointer',fontSize:14}}>Заменить учётную запись</button>
           <button onClick={()=>setShowActModal(true)} disabled={!!dataError} style={{padding:'10px 16px',background:'#6A1B9A',color:'#fff',border:0,borderRadius:4,cursor:'pointer',fontSize:14}}>Сформировать АКТ</button>
           <button 
             onClick={handleExport}
@@ -346,6 +349,7 @@ export default function Dashboard() {
         onAdd={handleAddSubmit}
       />}
       {showTransferModal && <TransferRemarksModal owners={owners} remarks={remarks} managerFio={userData.fio} onRefresh={fetchData} onClose={()=>setShowTransferModal(false)}/>}
+      {showAccountReplacementModal && <AccountReplacementModal owners={owners} remarks={remarks} managerFio={userData.fio} onRefresh={fetchData} onClose={()=>setShowAccountReplacementModal(false)}/>}
       {showActModal && <GenerateActModal objects={objects} owners={owners} remarks={remarks} currentFilterObject={filterObject} managerFio={userData.fio} onClose={()=>setShowActModal(false)}/>}
 
       {/* Модалка добавления объекта */}
