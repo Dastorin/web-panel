@@ -2,13 +2,13 @@ import { useState, useRef } from 'react';
 import { normalizeActCode, requireActCodes, objectActPrefix } from '../utils/objectActCodes';
 import ModalFrame,{Field,ErrorText,inputStyle,rowStyle,formStyle,actionsStyle,primaryStyle,secondaryStyle} from './ModalFrame';
 
-export default function AddObjectModal({onClose,onAdd}) {
+export default function AddObjectModal({onClose,onAdd,disabled}) {
   const [name,setName]=useState(''),[objectCode,setObjectCode]=useState(''),[contractorCode,setContractorCode]=useState('');
   const [saving,setSaving]=useState(false),[error,setError]=useState('');
   const lock=useRef(false);
   const prefix=objectActPrefix({actObjectCode:objectCode,actContractorCode:contractorCode});
   const handleSubmit=async e=>{
-    e.preventDefault();if(lock.current)return;setError('');
+    e.preventDefault();if(lock.current||disabled)return;setError('');
     try {
       if(!name.trim()) throw new Error('Введите название объекта.');
       const codes=requireActCodes(objectCode,contractorCode);
@@ -26,7 +26,7 @@ export default function AddObjectModal({onClose,onAdd}) {
       </div>
       <div style={{fontSize:13,color:'#555'}}>По три буквы или цифры. Префикс акта: <strong>{prefix||'—'}</strong></div>
       <ErrorText error={error}/>
-      <div style={actionsStyle}><button type="button" onClick={onClose} disabled={saving} style={secondaryStyle}>Отмена</button><button type="submit" disabled={saving||!prefix} style={primaryStyle}>{saving?'Сохранение…':'Создать'}</button></div>
+      <div style={actionsStyle}><button type="button" onClick={onClose} disabled={saving} style={secondaryStyle}>Отмена</button><button type="submit" disabled={disabled||saving||!prefix} style={primaryStyle}>{saving?'Сохранение…':'Создать'}</button></div>
     </form>
   </ModalFrame>;
 }

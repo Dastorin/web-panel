@@ -3,14 +3,16 @@ import ObjectActCodesModal from '../components/ObjectActCodesModal';
 import { requireActCodes, objectActPrefix } from '../utils/objectActCodes';
 import { useState, useEffect, useRef } from 'react';
 import { signOut } from 'firebase/auth';
-import { collection, getDocsFromServer, getDocFromServer, doc, updateDoc, addDoc, deleteDoc, Timestamp, query, where, runTransaction } from 'firebase/firestore';
+import { collection, getDocsFromServer, doc, addDoc, deleteDoc, Timestamp, query, where, runTransaction } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import { useAuth } from '../AuthContext';
 import { generateExcel } from '../utils/excelExport';
 import { canRepeatRemark, getParentRemarkIds } from '../utils/remarkUtils';
 import { formatDateForInput, parseDateInput } from '../utils/dateUtils';
-import { buildOwnerOptions, isAssignableInspector, ownerFields } from '../utils/inspectorUtils';
+import { buildOwnerOptions, isAssignableInspector } from '../utils/inspectorUtils';
 import { assignInspector } from '../services/remarkAdmin';
+import useDashboardLive from '../hooks/useDashboardLive';
+import { makeRemarkUpdate } from '../utils/remarkLiveEdits';
 import TransferRemarksModal from '../components/TransferRemarksModal';
 import AccountReplacementModal from '../components/AccountReplacementModal';
 import GenerateActModal from '../components/GenerateActModal';
@@ -26,15 +28,18 @@ export default function Dashboard() {
   const uid = user?.uid || auth.currentUser?.uid;
   // A different account must get its own initial filter state.
   const storageKey = dashboardFilterStorageKey(auth.app.options.projectId, uid);
-  return <DashboardContent key={storageKey || 'no-account'} userData={userData} storageKey={storageKey}/>;
+  return <DashboardContent key={storageKey || 'no-account'} userData={userData} uid={uid} storageKey={storageKey}/>;
 }
 
-function DashboardContent({ userData, storageKey }) {
-  const [remarks, setRemarks] = useState([]);
-  const [objects, setObjects] = useState([]);
-  const [users, setUsers] = useState([]);
-  const [dataError, setDataError] = useState('');
-  const [loading, setLoading] = useState(true);
+function DashboardContent({ userData, uid, storageKey }) {
+  const live = useDashboardLive();
+  const remarks=live.state.remarks.rows, objects=live.state.objects.rows, users=live.state.users.rows;
+  const ownProfile=users.find(u=>u.id===uid);
+  const managerAllowed=live.state.users.confirmed && ownProfile?.role==='manager' && ownProfile.active!==false;
+  const canWrite=live.current && managerAllowed;
+  const assertCurrent=()=>{
+    if(!live.isCurrent(uid)||!managerAllowed) throw new Error('Нет подтверждённого соединения с базой или доступа руководителя. Дождитесь восстановления связи.');
+  };
   const repeatInProgress = useRef(new Set());
   const parentIds = getParentRemarkIds(remarks);
   const owners = buildOwnerOptions(users, remarks);
@@ -73,84 +78,60 @@ function DashboardContent({ userData, storageKey }) {
   const [showAccountReplacementModal, setShowAccountReplacementModal] = useState(false);
   const [showActModal, setShowActModal] = useState(false);
 
-  const fetchData = async () => {
-    setDataError('');
+  // A cache-only or pending snapshot must never reset a persisted object filter.
+  useEffect(()=>{
+    if(live.state.objects.status!=='live') return;
+    const restored=reconcileDashboardFilters(filtersRef.current,objects);
+    if(restored.objectMissing){
+      updateFilters({objectId:restored.filters.objectId});
+      setFilterNotice('Ранее выбранный объект больше не существует. Выберите нужный объект.');
+    }
+  },[objects,live.state.objects.status]);
+
+  const handleUpdateField = async (remarkId, field, value, expected) => {
     try {
-      const [objSnap,remSnap,userSnap] = await Promise.all([
-        getDocsFromServer(collection(db, 'objects')),
-        getDocsFromServer(collection(db, 'remarks')),
-        getDocsFromServer(collection(db, 'users')),
-      ]);
-      const freshObjects = objSnap.docs.map(d => ({ ...d.data(), id: d.id })).sort((a,b)=>(a.sortOrder||0)-(b.sortOrder||0));
-      setObjects(freshObjects);
-      const restored = reconcileDashboardFilters(filtersRef.current, freshObjects);
-      if (restored.objectMissing) {
-        updateFilters({ objectId: restored.filters.objectId });
-        setFilterNotice('Ранее выбранный объект больше не существует. Выберите нужный объект.');
-      }
-      setUsers(userSnap.docs.map(d=>({...d.data(),id:d.id})));
-      setRemarks(remSnap.docs.map(d=>({...d.data(),id:d.id})).sort((a,b)=>(b.issueDate?.toMillis?.()||0)-(a.issueDate?.toMillis?.()||0)));
-    } catch (error) {
-      console.error('Ошибка загрузки:',error);
-      setDataError('Не удалось получить актуальные данные: '+error.message);
-    } finally {setLoading(false);}
-  };
-
-  useEffect(() => {
-    fetchData();
-  }, []);
-
-  const handleUpdateField = async (remarkId, field, value) => {
-    try {
-      const remarkRef = doc(db, 'remarks', remarkId);
-      let updateData = { [field]: value, updatedAt: Timestamp.now(), updatedBy: userData.fio };
-      if (field === 'issueDate' || field === 'deadline') {
-        const date = parseDateInput(value);
-        const current = remarks.find(r=>r.id===remarkId);
-        const other = formatDateForInput(current?.[field === 'issueDate' ? 'deadline' : 'issueDate']);
-        if(other && ((field==='issueDate' && value>other) || (field==='deadline' && value<other))) throw new Error('Дата выдачи не может быть позже дедлайна. При необходимости сначала исправьте вторую дату.');
-        updateData[field] = Timestamp.fromDate(date);
-      }
-
-      if (field === 'status') {
-        if (value === 'resolved') {
-          const remark = remarks.find(r => r.id === remarkId);
-          if (!remark?.resolvedAt) updateData.resolvedAt = Timestamp.now();
-        } else {
-          updateData.resolvedAt = null;
-        }
-      }
-
-      await updateDoc(remarkRef, updateData);
-      setRemarks(prev => prev.map(r => r.id === remarkId ? { ...r, ...updateData } : r));
+      assertCurrent();
+      const remarkRef=doc(db,'remarks',remarkId);
+      await runTransaction(db,async tx=>{
+        const snap=await tx.get(remarkRef);
+        if(!snap.exists())throw new Error('Замечание удалено.');
+        const update=makeRemarkUpdate(snap.data(),field,value,expected,{
+          formatDate:formatDateForInput,parseDate:parseDateInput,toTimestamp:Timestamp.fromDate,
+          now:()=>Timestamp.now(),fio:ownProfile.fio||userData.fio
+        });
+        tx.update(remarkRef,update);
+      });
       return true;
-    } catch (error) {
-      alert("Ошибка при сохранении: " + error.message);
+    } catch(error) {
+      alert('Ошибка при сохранении: '+error.message);
       return false;
     }
   };
 
-  const handleAssignInspector = async (remarkId, ownerKey) => {
+  const handleAssignInspector = async (remarkId, ownerKey, expected) => {
+    if(!canWrite)return;
     const target=inspectors.find(o=>o.key===ownerKey);
     if(!target) return;
     if(!window.confirm(`Передать замечание инспектору ${target.fio}?`))return;
     try {
-      const newOwner=await assignInspector(remarkId,target.uid,userData.fio);
-      setRemarks(prev=>prev.map(r=>r.id===remarkId?{...r,...ownerFields(newOwner),updatedAt:Timestamp.now(),updatedBy:userData.fio}:r));
-    } catch(error) {alert('Ошибка при назначении инспектора: '+error.message);await fetchData();}
+      assertCurrent();
+      await assignInspector(remarkId,target.uid,ownProfile.fio||userData.fio,expected);
+    } catch(error) {alert('Ошибка при назначении инспектора: '+error.message);}
   };
 
   const handleDelete = async (remarkId) => {
+    if(!canWrite)return;
     if (!window.confirm("Вы уверены, что хотите удалить это замечание?")) return;
     try {
+      assertCurrent();
       await deleteDoc(doc(db, 'remarks', remarkId));
-      setRemarks(prev => prev.filter(r => r.id !== remarkId));
     } catch (error) {
       alert("Ошибка при удалении: " + error.message);
     }
   };
 
   const handleDeleteObject = async (objectId) => {
+    if(!canWrite)return;
     // Ищем, есть ли замечания у этого объекта
     const objRemarks = remarks.filter(r => r.objectId === objectId);
     
@@ -162,6 +143,7 @@ function DashboardContent({ userData, storageKey }) {
     if (!window.confirm(confirmText)) return;
 
     try {
+      assertCurrent();
       // 1. Удаляем все замечания этого объекта
       for (const r of objRemarks) {
         await deleteDoc(doc(db, 'remarks', r.id));
@@ -170,20 +152,14 @@ function DashboardContent({ userData, storageKey }) {
       // 2. Удаляем сам объект
       await deleteDoc(doc(db, 'objects', objectId));
       
-      // Обновляем интерфейс
-      setRemarks(prev => prev.filter(r => r.objectId !== objectId));
-      setObjects(prev => prev.filter(o => o.id !== objectId));
-      
-      // Если удалили объект, который был выбран в фильтре, сбрасываем фильтр на "Все"
-      if (filtersRef.current.objectId === objectId) setFilterObject('all');
-      
+      // Список и фильтр обновятся по подтверждённому снимку.
     } catch (error) {
       alert("Ошибка при удалении объекта: " + error.message);
     }
   };
 
   const handleRepeat = async (remark) => {
-    if (repeatInProgress.current.has(remark.id)) return;
+    if (!canWrite || repeatInProgress.current.has(remark.id)) return;
     if (!canRepeatRemark(remark, parentIds)) {
       alert('Повторно можно выдать только последнее просроченное неустранённое замечание.');
       return;
@@ -192,6 +168,7 @@ function DashboardContent({ userData, storageKey }) {
     repeatInProgress.current.add(remark.id);
 
     try {
+      assertCurrent();
       const remarkRef = doc(db, 'remarks', remark.id);
       const newRemarkRef = doc(collection(db, 'remarks'));
       const childrenQuery = query(collection(db, 'remarks'), where('parentRemarkId', '==', remark.id));
@@ -219,7 +196,7 @@ function DashboardContent({ userData, storageKey }) {
           objectId: original.objectId,
           objectName: original.objectName,
           inspectorUid: null,
-          inspectorFio: userData.fio,
+          inspectorFio: ownProfile.fio||userData.fio,
           category: original.category,
           locationPrefix: original.locationPrefix || '',
           description: `ПОВТОРНО! ${cleanText}`,
@@ -232,43 +209,47 @@ function DashboardContent({ userData, storageKey }) {
           parentRemarkId: original.id,
           createdAt: Timestamp.now(),
           updatedAt: Timestamp.now(),
-          updatedBy: userData.fio
+          updatedBy: ownProfile.fio||userData.fio
         });
       });
-      await fetchData();
     } catch (error) {
       alert('Ошибка: ' + error.message);
-      await fetchData();
     } finally {
       repeatInProgress.current.delete(remark.id);
     }
   };
 
   const handleAddSubmit = async (formData) => {
+    assertCurrent();
     const obj=objects.find(o=>o.id===formData.objectId);
     const owner=assignables.find(o=>o.key===formData.ownerKey);
     if(!obj||!owner)throw new Error('Выберите существующий объект и инспектора.');
-    const profile=await getDocFromServer(doc(db,'users',owner.uid));
-    if(!profile.exists()||profile.data().active===false||!profile.data().fio?.trim()||!['inspector','manager'].includes(profile.data().role)) throw new Error('Пользователь недоступен. Обновите список.');
+
     const issueDate=parseDateInput(formData.issueDate),deadline=parseDateInput(formData.deadline);
     if(deadline<issueDate)throw new Error('Дедлайн не может быть раньше даты выдачи.');
     const data=formData;
-    // Persist only the actual Firestore model fields, not the UI select key.
-    const newRemarkData = {
-      objectId:data.objectId,objectName:obj.name,
+    const newRef=doc(collection(db,'remarks'));
+    await runTransaction(db,async tx=>{
+      const [profile,objectSnap]=await Promise.all([tx.get(doc(db,'users',owner.uid)),tx.get(doc(db,'objects',obj.id))]);
+      if(!objectSnap.exists())throw new Error('Объект удалён. Выберите другой.');
+      if(!profile.exists()||profile.data().active===false||!profile.data().fio?.trim()||!['inspector','manager'].includes(profile.data().role)) throw new Error('Пользователь недоступен. Выберите другого.');
+      // Persist only the actual Firestore model fields, not the UI select key.
+      const newRemarkData = {
+      objectId:data.objectId,objectName:objectSnap.data().name,
       inspectorUid:owner.uid,inspectorFio:profile.data().fio.trim(),
       category:data.category,status:data.status,description:data.description.trim(),locationPrefix:data.locationPrefix,
       letterNumberDate:data.letterNumberDate||'',
       issueDate:Timestamp.fromDate(issueDate),deadline:Timestamp.fromDate(deadline),
       resolvedAt:data.status==='resolved'?Timestamp.now():null,
-      isRepeated:false,parentRemarkId:null,createdAt:Timestamp.now(),updatedAt:Timestamp.now(),updatedBy:userData.fio
+      isRepeated:false,parentRemarkId:null,createdAt:Timestamp.now(),updatedAt:Timestamp.now(),updatedBy:ownProfile.fio||userData.fio
     };
-    await addDoc(collection(db,'remarks'),newRemarkData);
+      tx.set(newRef,newRemarkData);
+    });
     setShowAddModal(false);
-    await fetchData();
   };
 
   const handleAddObject = async (form) => {
+    assertCurrent();
     const codes=requireActCodes(form.actObjectCode,form.actContractorCode);
     const maxOrder = objects.length > 0 ? Math.max(...objects.map(o => o.sortOrder || 0)) : 0;
     await addDoc(collection(db, 'objects'), {
@@ -278,7 +259,6 @@ function DashboardContent({ userData, storageKey }) {
       active: true
     });
     setShowAddObjectModal(false);
-    await fetchData();
   };
 
   const missingActCodes=objects.filter(o=>!objectActPrefix(o)).length;
@@ -288,9 +268,17 @@ function DashboardContent({ userData, storageKey }) {
     return matchObj && matchStat;
   });
 
-  if (loading) return <div style={{ padding: 20 }}>Загрузка данных...</div>;
+  const connectionText = live.errors.length ? 'Ошибка синхронизации'
+    : live.stale ? 'Нет подтверждения связи — показаны последние полученные данные'
+    : !live.ready ? 'Подключение к базе…'
+    : live.pending ? 'Ожидание подтверждения изменений…'
+    : !live.current ? 'Подключение к базе…'
+    : !managerAllowed ? 'Доступ руководителя недоступен'
+    : 'Синхронизация активна';
+  const currentFio=ownProfile?.fio||userData?.fio;
 
     const handleExport = () => {
+    if(!canWrite)return;
     const defaultName = `ВДН_ЛОМО_${new Date().toISOString().split('T')[0]}`;
     const fileName = window.prompt('Введите имя файла для экспорта:', defaultName);
     
@@ -307,14 +295,19 @@ function DashboardContent({ userData, storageKey }) {
     <div style={{ padding: 20, fontFamily: 'sans-serif' }}>
       
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
-        <h2>Панель руководителя: {userData?.fio}</h2>
+        <h2>Панель руководителя: {currentFio}</h2>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button onClick={() => window.location.reload()} title="Обновить страницу, сохранив фильтры" style={{ padding: '8px 16px' }}>Обновить данные</button>
+          <span role="status" style={{alignSelf:'center',color:canWrite?'#217346':'#946200',fontSize:13,fontWeight:600}}>
+            {connectionText}
+          </span>
+          {live.errors.length>0&&<button onClick={live.retry} style={{padding:'8px 16px'}}>Переподключиться</button>}
           <button onClick={() => signOut(auth)} style={{ padding: '8px 16px' }}>Выйти</button>
         </div>
       </div>
 
-      {dataError && <div role="alert" style={{padding:12,background:'#ffebee',color:'#b71c1c',marginBottom:12}}>{dataError} <button onClick={fetchData}>Повторить</button></div>}
+      {live.errors.length>0&&<div role="alert" style={{padding:12,background:'#ffebee',color:'#b71c1c',marginBottom:12}}>Не удалось синхронизировать данные: {live.errors.join('; ')}. Запись недоступна до восстановления связи.</div>}
+      {live.state.users.confirmed&&!managerAllowed&&<div role="alert" style={{padding:12,background:'#ffebee',color:'#b71c1c',marginBottom:12}}>Профиль руководителя недоступен. Выйдите и проверьте учётную запись.</div>}
+      {live.ready&&!canWrite&&!live.errors.length&&managerAllowed&&<div style={{padding:8,background:'#fff3e0',marginBottom:12}}>Изменение данных временно недоступно до подтверждения связи с сервером.</div>}
       {filterNotice && <div role="status" style={{padding:12,background:'#fff3e0',marginBottom:12}}>{filterNotice}</div>}
       {storageNotice && <div role="status" style={{padding:12,background:'#fff3e0',marginBottom:12}}>{storageNotice}</div>}
       {/* Фильтры и кнопки */}
@@ -330,28 +323,29 @@ function DashboardContent({ userData, storageKey }) {
           />
           <button 
             onClick={() => setShowAddObjectModal(true)}
-            disabled={!!dataError}
+            disabled={!canWrite}
             style={{ marginTop: 8, padding: '6px 12px', background: '#e0e0e0', border: '1px solid #ccc', borderRadius: 4, cursor: 'pointer', fontSize: 13 }}
           >
             + Добавить объект в список
           </button>
-          <button onClick={()=>setShowObjectCodesModal(true)} disabled={!!dataError} style={{marginTop:8,marginLeft:8,padding:'6px 12px',background:'#e0e0e0',border:'1px solid #ccc',borderRadius:4,cursor:'pointer',fontSize:13}}>Обозначения для актов{missingActCodes? ` (${missingActCodes} не заполнено)`:''}</button>
+          <button onClick={()=>setShowObjectCodesModal(true)} disabled={!canWrite} style={{marginTop:8,marginLeft:8,padding:'6px 12px',background:'#e0e0e0',border:'1px solid #ccc',borderRadius:4,cursor:'pointer',fontSize:13}}>Обозначения для актов{missingActCodes? ` (${missingActCodes} не заполнено)`:''}</button>
         </div>
         
         {/* Правая часть: Экспорт и Добавление замечания */}
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <button onClick={()=>setShowTransferModal(true)} disabled={!!dataError} style={{padding:'10px 16px',background:'#1976D2',color:'#fff',border:0,borderRadius:4,cursor:'pointer',fontSize:14}}>Передать замечания</button>
-          <button onClick={()=>setShowAccountReplacementModal(true)} disabled={!!dataError} style={{padding:'10px 16px',background:'#546E7A',color:'#fff',border:0,borderRadius:4,cursor:'pointer',fontSize:14}}>Заменить учётную запись</button>
-          <button onClick={()=>setShowActModal(true)} disabled={!!dataError} style={{padding:'10px 16px',background:'#6A1B9A',color:'#fff',border:0,borderRadius:4,cursor:'pointer',fontSize:14}}>Сформировать АКТ</button>
+          <button onClick={()=>setShowTransferModal(true)} disabled={!canWrite} style={{padding:'10px 16px',background:'#1976D2',color:'#fff',border:0,borderRadius:4,cursor:'pointer',fontSize:14}}>Передать замечания</button>
+          <button onClick={()=>setShowAccountReplacementModal(true)} disabled={!canWrite} style={{padding:'10px 16px',background:'#546E7A',color:'#fff',border:0,borderRadius:4,cursor:'pointer',fontSize:14}}>Заменить учётную запись</button>
+          <button onClick={()=>setShowActModal(true)} disabled={!canWrite} style={{padding:'10px 16px',background:'#6A1B9A',color:'#fff',border:0,borderRadius:4,cursor:'pointer',fontSize:14}}>Сформировать АКТ</button>
           <button 
             onClick={handleExport}
+            disabled={!canWrite}
             style={{ padding: '10px 20px', background: '#217346', color: 'white', border: 'none', borderRadius: 4, cursor: 'pointer', fontSize: 16, fontWeight: 'bold' }}
           >
             Экспорт в Excel
           </button>
           <button 
             onClick={() => setShowAddModal(true)}
-            disabled={!!dataError || !objects.length}
+            disabled={!canWrite || !objects.length}
             style={{ padding: '10px 20px', background: '#4CAF50', color: 'white', border: 'none', borderRadius: 4, cursor: 'pointer', fontSize: 16, fontWeight: 'bold' }}
           >
             + Добавить замечание
@@ -368,8 +362,10 @@ function DashboardContent({ userData, storageKey }) {
         </select>
       </div>
 
-      <RemarksTable 
+      {live.ready&&managerAllowed&&<RemarksTable 
         remarks={filteredRemarks}
+        allRemarks={remarks}
+        disabled={!canWrite}
         parentIds={parentIds}
         owners={owners}
         inspectors={inspectors}
@@ -377,23 +373,24 @@ function DashboardContent({ userData, storageKey }) {
         onUpdate={handleUpdateField} 
         onDelete={handleDelete} 
         onRepeat={handleRepeat} 
-      />
+      />}
 
-      {showAddModal && <AddRemarkModal
+      {managerAllowed&&showAddModal && <AddRemarkModal
         onClose={()=>setShowAddModal(false)}
         objects={objects}
         currentFilterObject={filterObject}
         assignables={assignables}
         defaultOwnerKey={managerOwnerKey}
+        disabled={!canWrite}
         onAdd={handleAddSubmit}
       />}
-      {showTransferModal && <TransferRemarksModal owners={owners} remarks={remarks} managerFio={userData.fio} onRefresh={fetchData} onClose={()=>setShowTransferModal(false)}/>}
-      {showAccountReplacementModal && <AccountReplacementModal owners={owners} remarks={remarks} managerFio={userData.fio} onRefresh={fetchData} onClose={()=>setShowAccountReplacementModal(false)}/>}
-      {showActModal && <GenerateActModal objects={objects} owners={owners} remarks={remarks} currentFilterObject={filterObject} managerFio={userData.fio} onClose={()=>setShowActModal(false)}/>}
+      {managerAllowed&&showTransferModal && <TransferRemarksModal owners={owners} remarks={remarks} managerFio={currentFio} disabled={!canWrite} onClose={()=>setShowTransferModal(false)}/>}
+      {managerAllowed&&showAccountReplacementModal && <AccountReplacementModal owners={owners} remarks={remarks} managerFio={currentFio} disabled={!canWrite} onClose={()=>setShowAccountReplacementModal(false)}/>}
+      {managerAllowed&&showActModal && <GenerateActModal objects={objects} owners={owners} remarks={remarks} currentFilterObject={filterObject} managerFio={currentFio} disabled={!canWrite} onClose={()=>setShowActModal(false)}/>}
 
       {/* Модалка добавления объекта */}
-      {showAddObjectModal && <AddObjectModal onClose={()=>setShowAddObjectModal(false)} onAdd={handleAddObject}/>}
-      {showObjectCodesModal && <ObjectActCodesModal objects={objects} onClose={()=>setShowObjectCodesModal(false)} onRefresh={fetchData}/>}
+      {managerAllowed&&showAddObjectModal && <AddObjectModal onClose={()=>setShowAddObjectModal(false)} onAdd={handleAddObject} disabled={!canWrite}/>}
+      {managerAllowed&&showObjectCodesModal && <ObjectActCodesModal objects={objects} onClose={()=>setShowObjectCodesModal(false)} disabled={!canWrite}/>}
 
     </div>
   );

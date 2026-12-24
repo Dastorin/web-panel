@@ -11,10 +11,10 @@ const displayObject = object => object ? object.actName || [object.name,object.a
 // Retain the previously agreed recipient name; don't label a ROT document
 // with an unrelated contractor's company name.
 const defaultRecipientPosition = object => object?.actContractorCode==='ИНЖ' ? 'начальник участка ООО «ИнжЭнерго»' : '';
-export default function GenerateActModal({objects,owners,remarks,currentFilterObject,managerFio,onClose}) {
+export default function GenerateActModal({objects,owners,remarks,currentFilterObject,managerFio,onClose,disabled}) {
   const inspectors=owners.filter(owner=>isActIssuer(owner,auth.currentUser?.uid));
   const initialObject=objects.find(o=>o.id===initialFormObjectId(currentFilterObject,objects));
-  const [form,setForm]=useState(()=>({objectId:initialObject?.id||'',objectTitle:displayObject(initialObject),ownerKey:inspectors[0]?.key||'',deadline:addDaysToInput(dateToInput(),7),recipientFio:'О.В.Калинский',recipientPosition:defaultRecipientPosition(initialObject)}));
+  const [form,setForm]=useState(()=>({objectId:initialObject?.id||'',expectedPrefix:objectActPrefix(initialObject),objectTitle:displayObject(initialObject),ownerKey:inspectors[0]?.key||'',deadline:addDaysToInput(dateToInput(),7),recipientFio:'О.В.Калинский',recipientPosition:defaultRecipientPosition(initialObject)}));
   const [registry,setRegistry]=useState([]),[registryError,setRegistryError]=useState(''),[registryLoading,setRegistryLoading]=useState(true),[showRegistry,setShowRegistry]=useState(false);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[result,setResult]=useState(null);
   const lock=useRef(false);
@@ -26,12 +26,12 @@ export default function GenerateActModal({objects,owners,remarks,currentFilterOb
     if(name!=='objectId')return {...prev,[name]:value};
     const nextObject=objects.find(o=>o.id===value);
     const prevObject=objects.find(o=>o.id===prev.objectId);
-    return {...prev,objectId:value,objectTitle:displayObject(nextObject),
+    return {...prev,objectId:value,expectedPrefix:objectActPrefix(nextObject),objectTitle:displayObject(nextObject),
       ...(nextObject?.actContractorCode!==prevObject?.actContractorCode?{recipientPosition:defaultRecipientPosition(nextObject)}:{})};
   });};
   const submit=async e=>{
-    e.preventDefault();if(lock.current)return;lock.current=true;setBusy(true);setError('');setResult(null);
-    try{const issued=await generateRegisteredAct({...form,expectedPrefix:prefix},managerFio);setResult({number:issued.number,count:issued.count,downloadError:issued.downloadError});await refreshRegistry();}
+    e.preventDefault();if(lock.current||disabled||prefix!==form.expectedPrefix)return;lock.current=true;setBusy(true);setError('');setResult(null);
+    try{const issued=await generateRegisteredAct(form,managerFio);setResult({number:issued.number,count:issued.count,downloadError:issued.downloadError});await refreshRegistry();}
     catch(e){setError(e.message);}finally{setBusy(false);lock.current=false;}
   };
   return <ModalFrame title="Формирование акта" width={720}>
@@ -43,6 +43,7 @@ export default function GenerateActModal({objects,owners,remarks,currentFilterOb
       <div style={{fontSize:14}}>
         {!selectedObject?null:prefix?<span>Префикс номера акта: <strong>№{prefix}_…</strong></span>:<ErrorText error="Для этого объекта не настроены коды. Закройте окно и воспользуйтесь кнопкой «Обозначения для актов»."/>}
       </div>
+      {selectedObject&&prefix!==form.expectedPrefix&&<ErrorText error="Коды выбранного объекта изменились. Закройте окно и откройте его заново перед формированием акта."/>}
       <Field label="Официальное наименование объекта (для бланка) *"><textarea name="objectTitle" value={form.objectTitle} onChange={change} required disabled={busy} style={{...inputStyle,minHeight:65,resize:'vertical'}}/></Field>
       <div style={rowStyle}>
         <Field label="Дата акта"><input type="date" value={dateToInput()} readOnly style={{...inputStyle,background:'#f5f5f5'}}/></Field>
@@ -57,7 +58,7 @@ export default function GenerateActModal({objects,owners,remarks,currentFilterOb
       <ErrorText error={error}/>
       <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:10,flexWrap:'wrap'}}>
         <button type="button" style={secondaryStyle} onClick={()=>setShowRegistry(v=>!v)}>{showRegistry?'Скрыть реестр':'Реестр актов'}</button>
-        <div style={actionsStyle}><button type="button" disabled={busy} onClick={onClose} style={secondaryStyle}>Закрыть</button><button type="submit" disabled={busy||!form.objectId||!form.ownerKey||!prefix} style={primaryStyle}>{busy?'Формирование…':'Сформировать Excel'}</button></div>
+        <div style={actionsStyle}><button type="button" disabled={busy} onClick={onClose} style={secondaryStyle}>Закрыть</button><button type="submit" disabled={disabled||busy||!form.objectId||!form.ownerKey||!prefix||prefix!==form.expectedPrefix} style={primaryStyle}>{busy?'Формирование…':'Сформировать Excel'}</button></div>
       </div>
     </form>
     {showRegistry&&<div style={{borderTop:'1px solid #ddd',marginTop:16,paddingTop:12}}><div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><strong>Последние 25 актов</strong><button type="button" onClick={refreshRegistry} disabled={registryLoading} style={secondaryStyle}>Обновить</button></div>

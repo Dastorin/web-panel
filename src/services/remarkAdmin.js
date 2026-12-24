@@ -9,11 +9,15 @@ const validateTarget = snapshot => {
   return { uid: snapshot.id, fio: data.fio.trim() };
 };
 
-export const assignInspector = async (remarkId, targetUid, managerFio) => {
+export const assignInspector = async (remarkId, targetUid, managerFio, expected) => {
   return runTransaction(db, async tx => {
     const userRef = doc(db,'users',targetUid), remarkRef = doc(db,'remarks',remarkId);
     const [user, remark] = await Promise.all([tx.get(userRef), tx.get(remarkRef)]);
     if (!remark.exists()) throw new Error('Замечание удалено.');
+    const current=remark.data();
+    if(expected&&((current.inspectorUid??null)!==(expected.inspectorUid??null)||(current.inspectorFio??'')!==(expected.inspectorFio??''))) {
+      throw new Error('Инспектор уже изменён другим пользователем. Проверьте нового владельца.');
+    }
     const owner=validateTarget(user);
     tx.update(remarkRef,{...ownerFields(owner),updatedAt:serverTimestamp(),updatedBy:managerFio});
     return owner;

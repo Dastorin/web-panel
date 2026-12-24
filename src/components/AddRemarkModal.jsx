@@ -6,7 +6,7 @@ import { initialFormObjectId } from '../utils/dashboardFilters';
 import ModalFrame, { Field, ErrorText, inputStyle, rowStyle, formStyle, actionsStyle, primaryStyle, secondaryStyle } from './ModalFrame';
 
 // Mounted only while open, so a change in the background table cannot reset the user's form.
-export default function AddRemarkModal({ onClose, objects, currentFilterObject, assignables, defaultOwnerKey, onAdd }) {
+export default function AddRemarkModal({ onClose, objects, currentFilterObject, assignables, defaultOwnerKey, disabled, onAdd }) {
   const [form,setForm]=useState(()=>({objectId:initialFormObjectId(currentFilterObject,objects),ownerKey:assignables.some(o=>o.key===defaultOwnerKey)?defaultOwnerKey:assignables[0]?.key||'',category:'blocking',status:'unresolved',issueDate:dateToInput(),deadline:addDaysToInput(dateToInput(),7),description:'',letterNumberDate:''}));
   const [floors,setFloors]=useState([]),[floor,setFloor]=useState('general'),[roomIndex,setRoomIndex]=useState('');
   const [expLoading,setExpLoading]=useState(false),[expError,setExpError]=useState(''),[error,setError]=useState(''),[saving,setSaving]=useState(false),[retry,setRetry]=useState(0);
@@ -24,7 +24,7 @@ export default function AddRemarkModal({ onClose, objects, currentFilterObject, 
   const floorData=floors.find(f=>String(f.floor)===floor), rooms=floorData?.rooms||[];
   const change=e=>{const {name,value}=e.target; if(name==='objectId'){setFloors([]);setFloor('general');setRoomIndex('');setExpLoading(true);} setForm(prev=>({...prev,[name]:value,...(name==='issueDate'&&value?{deadline:addDaysToInput(value,7)}:{})}));};
   const submit=async e=>{
-    e.preventDefault();if(lock.current)return;setError('');
+    e.preventDefault();if(lock.current||disabled)return;setError('');
     if(!form.objectId||!form.ownerKey||!form.description.trim()||!form.issueDate||!form.deadline){setError('Заполните объект, инспектора, даты и описание.');return;}
     if(form.deadline<form.issueDate){setError('Срок устранения не может быть раньше даты выдачи.');return;}
     const room=rooms[Number(roomIndex)];
@@ -56,7 +56,7 @@ export default function AddRemarkModal({ onClose, objects, currentFilterObject, 
       <Field label="Описание *"><textarea name="description" value={form.description} onChange={change} required style={{...inputStyle,minHeight:100,resize:'vertical'}}/></Field>
       <Field label="Номер и дата письма"><input name="letterNumberDate" value={form.letterNumberDate} onChange={change} style={inputStyle}/></Field>
       <ErrorText error={error}/>
-      <div style={actionsStyle}><button type="button" disabled={saving} onClick={onClose} style={secondaryStyle}>Отмена</button><button type="submit" disabled={saving||expLoading||!form.objectId} style={primaryStyle}>{saving?'Сохранение…':'Создать'}</button></div>
+      <div style={actionsStyle}><button type="button" disabled={saving} onClick={onClose} style={secondaryStyle}>Отмена</button><button type="submit" disabled={disabled||saving||expLoading||!form.objectId} style={primaryStyle}>{saving?'Сохранение…':'Создать'}</button></div>
     </form>
   </ModalFrame>;
 }

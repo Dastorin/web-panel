@@ -3,7 +3,7 @@ import { isReplacementSource, isReplacementTarget, canIncludeReplacementLegacy, 
 import { prepareAccountReplacement, executeAccountReplacement } from '../services/remarkAdmin';
 import ModalFrame,{Field,ErrorText,inputStyle,formStyle,actionsStyle,primaryStyle,secondaryStyle,rowStyle} from './ModalFrame';
 
-export default function AccountReplacementModal({owners,remarks,managerFio,onRefresh,onClose}) {
+export default function AccountReplacementModal({owners,remarks,managerFio,disabled,onClose}) {
   const [fromKey,setFromKey]=useState(''),[toKey,setToKey]=useState(''),[includeLegacy,setIncludeLegacy]=useState(false);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[result,setResult]=useState(null),[progress,setProgress]=useState(null);
   const lock=useRef(false);
@@ -23,15 +23,15 @@ export default function AccountReplacementModal({owners,remarks,managerFio,onRef
     setToKey(choices.length===1?choices[0].key:'');
   };
   const submit=async e=>{
-    e.preventDefault();if(lock.current)return;clearResult();lock.current=true;setBusy(true);
+    e.preventDefault();if(lock.current||disabled)return;clearResult();lock.current=true;setBusy(true);
     try {
       const plan=await prepareAccountReplacement(fromKey,toKey,includeLegacy&&legacyAllowed);
-      if(!plan.items.length){setResult({moved:0,skipped:0,remaining:0});await onRefresh();return;}
+      if(!plan.items.length){setResult({moved:0,skipped:0,remaining:0});return;}
       if(!window.confirm(`Привязать ${plan.items.length} замечаний (${plan.unresolved} неустранённых, ${plan.resolved} устранённых${plan.legacy?', из них без UID: '+plan.legacy:''}) сотрудника «${plan.source.fio}» к рабочей записи?\nСтарый UID: ${plan.source.uid}\nНовый UID: ${plan.target.uid}\nПродолжать только если это один и тот же человек. Замечания и акты не будут удалены.`))return;
       const outcome=await executeAccountReplacement(plan,managerFio,setProgress);
       setResult(outcome);
       if(outcome.error)setError(`Замена остановлена: ${outcome.error}. Уже перенесённые замечания сохранены. Повторный запуск обработает оставшиеся.`);
-      await onRefresh();
+      
       if(!outcome.error){setFromKey('');setToKey('');setIncludeLegacy(false);}
     }catch(e){setError(e.message);}finally{lock.current=false;setBusy(false);}
   };
@@ -51,7 +51,7 @@ export default function AccountReplacementModal({owners,remarks,managerFio,onRef
       {busy&&progress&&<div aria-live="polite">Обработано {progress.processed} из {progress.total}</div>}
       {result&&<div role="status" style={{padding:10,background:result.error?'#fff3e0':'#e8f5e9',borderRadius:4,fontSize:14}}>Перепривязано: <b>{result.moved}</b>. Пропущено: {result.skipped}.{result.remaining?' Осталось: '+result.remaining+'.':''}</div>}
       <ErrorText error={error}/>
-      <div style={actionsStyle}><button type="button" disabled={busy} onClick={onClose} style={secondaryStyle}>Закрыть</button><button type="submit" disabled={busy||!source||!target||!candidates.length} style={primaryStyle}>{busy?'Перепривязка…':'Перепривязать всю историю'}</button></div>
+      <div style={actionsStyle}><button type="button" disabled={busy} onClick={onClose} style={secondaryStyle}>Закрыть</button><button type="submit" disabled={disabled||busy||!source||!target||!candidates.length} style={primaryStyle}>{busy?'Перепривязка…':'Перепривязать всю историю'}</button></div>
     </form>
   </ModalFrame>;
 }
