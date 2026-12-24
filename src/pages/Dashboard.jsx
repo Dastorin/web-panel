@@ -14,6 +14,7 @@ import { assignInspector } from '../services/remarkAdmin';
 import TransferRemarksModal from '../components/TransferRemarksModal';
 import AccountReplacementModal from '../components/AccountReplacementModal';
 import GenerateActModal from '../components/GenerateActModal';
+import { dashboardFilterStorageKey, normalizeDashboardFilters, readDashboardFilters, writeDashboardFilters, reconcileDashboardFilters } from '../utils/dashboardFilters';
 
 // Импорт наших новых компонентов
 import ObjectFilter from '../components/ObjectFilter';
@@ -21,7 +22,14 @@ import AddRemarkModal from '../components/AddRemarkModal';
 import RemarksTable from '../components/RemarksTable';
 
 export default function Dashboard() {
-  const { userData } = useAuth();
+  const { user, userData } = useAuth();
+  const uid = user?.uid || auth.currentUser?.uid;
+  // A different account must get its own initial filter state.
+  const storageKey = dashboardFilterStorageKey(auth.app.options.projectId, uid);
+  return <DashboardContent key={storageKey || 'no-account'} userData={userData} storageKey={storageKey}/>;
+}
+
+function DashboardContent({ userData, storageKey }) {
   const [remarks, setRemarks] = useState([]);
   const [objects, setObjects] = useState([]);
   const [users, setUsers] = useState([]);
@@ -34,9 +42,28 @@ export default function Dashboard() {
   const managerOwnerKey = `uid:${auth.currentUser?.uid || ''}`;
   const assignables = inspectors;
   
-  // Фильтры
-  const [filterObject, setFilterObject] = useState('all');
-  const [filterStatus, setFilterStatus] = useState('all');
+  // Фильтры восстанавливаются до загрузки объектов. Сохраняем при выборе,
+  // а не при размонтировании, чтобы F5 сразу после клика тоже работал.
+  const [filters, setFilters] = useState(() => readDashboardFilters(storageKey));
+  const filtersRef = useRef(filters);
+  const [filterNotice, setFilterNotice] = useState('');
+  const [storageNotice, setStorageNotice] = useState('');
+  const { objectId: filterObject, status: filterStatus } = filters;
+  const updateFilters = patch => {
+    const next = normalizeDashboardFilters({ ...filtersRef.current, ...patch });
+    filtersRef.current = next;
+    setFilters(next);
+    if (!writeDashboardFilters(storageKey, next)) {
+      setStorageNotice('Браузер не разрешил сохранить фильтры: после обновления они могут сброситься.');
+    } else {
+      setStorageNotice('');
+    }
+  };
+  const setFilterObject = objectId => {
+    setFilterNotice('');
+    updateFilters({ objectId });
+  };
+  const setFilterStatus = status => updateFilters({ status });
 
   // Модалка
   const [showAddModal, setShowAddModal] = useState(false);
@@ -54,7 +81,13 @@ export default function Dashboard() {
         getDocsFromServer(collection(db, 'remarks')),
         getDocsFromServer(collection(db, 'users')),
       ]);
-      setObjects(objSnap.docs.map(d => ({ ...d.data(), id: d.id })).sort((a,b)=>(a.sortOrder||0)-(b.sortOrder||0)));
+      const freshObjects = objSnap.docs.map(d => ({ ...d.data(), id: d.id })).sort((a,b)=>(a.sortOrder||0)-(b.sortOrder||0));
+      setObjects(freshObjects);
+      const restored = reconcileDashboardFilters(filtersRef.current, freshObjects);
+      if (restored.objectMissing) {
+        updateFilters({ objectId: restored.filters.objectId });
+        setFilterNotice('Ранее выбранный объект больше не существует. Выберите нужный объект.');
+      }
       setUsers(userSnap.docs.map(d=>({...d.data(),id:d.id})));
       setRemarks(remSnap.docs.map(d=>({...d.data(),id:d.id})).sort((a,b)=>(b.issueDate?.toMillis?.()||0)-(a.issueDate?.toMillis?.()||0)));
     } catch (error) {
@@ -142,7 +175,7 @@ export default function Dashboard() {
       setObjects(prev => prev.filter(o => o.id !== objectId));
       
       // Если удалили объект, который был выбран в фильтре, сбрасываем фильтр на "Все"
-      if (filterObject === objectId) setFilterObject('all');
+      if (filtersRef.current.objectId === objectId) setFilterObject('all');
       
     } catch (error) {
       alert("Ошибка при удалении объекта: " + error.message);
@@ -275,10 +308,15 @@ export default function Dashboard() {
       
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
         <h2>Панель руководителя: {userData?.fio}</h2>
-        <button onClick={() => signOut(auth)} style={{ padding: '8px 16px' }}>Выйти</button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button onClick={() => window.location.reload()} title="Обновить страницу, сохранив фильтры" style={{ padding: '8px 16px' }}>Обновить данные</button>
+          <button onClick={() => signOut(auth)} style={{ padding: '8px 16px' }}>Выйти</button>
+        </div>
       </div>
 
       {dataError && <div role="alert" style={{padding:12,background:'#ffebee',color:'#b71c1c',marginBottom:12}}>{dataError} <button onClick={fetchData}>Повторить</button></div>}
+      {filterNotice && <div role="status" style={{padding:12,background:'#fff3e0',marginBottom:12}}>{filterNotice}</div>}
+      {storageNotice && <div role="status" style={{padding:12,background:'#fff3e0',marginBottom:12}}>{storageNotice}</div>}
       {/* Фильтры и кнопки */}
       <div style={{ marginBottom: 15, display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 10 }}>
         
@@ -313,6 +351,7 @@ export default function Dashboard() {
           </button>
           <button 
             onClick={() => setShowAddModal(true)}
+            disabled={!!dataError || !objects.length}
             style={{ padding: '10px 20px', background: '#4CAF50', color: 'white', border: 'none', borderRadius: 4, cursor: 'pointer', fontSize: 16, fontWeight: 'bold' }}
           >
             + Добавить замечание

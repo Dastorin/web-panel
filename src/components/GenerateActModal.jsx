@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { selectActRemarks, isActIssuer } from '../utils/inspectorUtils';
 import { auth } from '../firebase';
 import { objectActPrefix } from '../utils/objectActCodes';
+import { initialFormObjectId } from '../utils/dashboardFilters';
 import { addDaysToInput, dateToInput } from '../utils/dateUtils';
 import { fetchActRegistry, generateRegisteredAct } from '../services/actRegistry';
 import ModalFrame,{Field,ErrorText,inputStyle,rowStyle,formStyle,actionsStyle,primaryStyle,secondaryStyle} from './ModalFrame';
@@ -12,7 +13,7 @@ const displayObject = object => object ? object.actName || [object.name,object.a
 const defaultRecipientPosition = object => object?.actContractorCode==='ИНЖ' ? 'начальник участка ООО «ИнжЭнерго»' : '';
 export default function GenerateActModal({objects,owners,remarks,currentFilterObject,managerFio,onClose}) {
   const inspectors=owners.filter(owner=>isActIssuer(owner,auth.currentUser?.uid));
-  const initialObject=objects.find(o=>o.id===currentFilterObject)||objects[0];
+  const initialObject=objects.find(o=>o.id===initialFormObjectId(currentFilterObject,objects));
   const [form,setForm]=useState(()=>({objectId:initialObject?.id||'',objectTitle:displayObject(initialObject),ownerKey:inspectors[0]?.key||'',deadline:addDaysToInput(dateToInput(),7),recipientFio:'О.В.Калинский',recipientPosition:defaultRecipientPosition(initialObject)}));
   const [registry,setRegistry]=useState([]),[registryError,setRegistryError]=useState(''),[registryLoading,setRegistryLoading]=useState(true),[showRegistry,setShowRegistry]=useState(false);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[result,setResult]=useState(null);
@@ -40,7 +41,7 @@ export default function GenerateActModal({objects,owners,remarks,currentFilterOb
         <Field label="Замечания выдал *"><select name="ownerKey" value={form.ownerKey} onChange={change} required disabled={busy} style={inputStyle}><option value="" disabled>Выберите инспектора</option>{inspectors.map(o=><option key={o.key} value={o.key}>{o.label}</option>)}</select></Field>
       </div>
       <div style={{fontSize:14}}>
-        {prefix?<span>Префикс номера акта: <strong>№{prefix}_…</strong></span>:<ErrorText error="Для этого объекта не настроены коды. Закройте окно и воспользуйтесь кнопкой «Обозначения для актов»."/>}
+        {!selectedObject?null:prefix?<span>Префикс номера акта: <strong>№{prefix}_…</strong></span>:<ErrorText error="Для этого объекта не настроены коды. Закройте окно и воспользуйтесь кнопкой «Обозначения для актов»."/>}
       </div>
       <Field label="Официальное наименование объекта (для бланка) *"><textarea name="objectTitle" value={form.objectTitle} onChange={change} required disabled={busy} style={{...inputStyle,minHeight:65,resize:'vertical'}}/></Field>
       <div style={rowStyle}>
